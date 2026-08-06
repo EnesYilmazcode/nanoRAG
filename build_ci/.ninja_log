@@ -1,0 +1,5 @@
+# ninja log v7
+30	1252	8077623120854492	CMakeFiles/nanorag_info.dir/src/info.cpp.obj	93533d3568a465ae
+1255	1406	8077623133104230	nanorag_info.exe	ef607eeeaac36b4f
+24	1423	8077623120794489	CMakeFiles/nanorag_gen.dir/src/gen_data.cpp.obj	d7161b781b4f5f84
+1424	1575	8077623134796672	nanorag_gen.exe	4383051d8db1bc73

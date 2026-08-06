@@ -1,0 +1,9 @@
+build/
+data/*.fvecs
+data/*.ivecs
+data/*.bin
+*.exe
+*.o
+*.obj
+.venv/
+__pycache__/
