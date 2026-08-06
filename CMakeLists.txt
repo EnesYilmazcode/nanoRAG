@@ -62,7 +62,14 @@ target_link_libraries(nanorag_gen PRIVATE nanorag_core)
 add_executable(nanorag_info src/info.cpp)
 target_link_libraries(nanorag_info PRIVATE nanorag_core)
 
+add_executable(nanorag_brute src/brute_force.cpp)
+target_link_libraries(nanorag_brute PRIVATE nanorag_core)
+
 enable_testing()
 add_executable(test_layout tests/test_layout.cpp)
 target_link_libraries(test_layout PRIVATE nanorag_core)
 add_test(NAME layout COMMAND test_layout)
+
+add_executable(test_oracle tests/test_oracle.cpp)
+target_link_libraries(test_oracle PRIVATE nanorag_core)
+add_test(NAME oracle COMMAND test_oracle)
