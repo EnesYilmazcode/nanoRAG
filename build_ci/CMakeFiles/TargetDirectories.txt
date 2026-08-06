@@ -1,4 +1,0 @@
-C:/Users/galax/Downloads/Projects/nanoRAG/build_ci/CMakeFiles/nanorag_gen.dir
-C:/Users/galax/Downloads/Projects/nanoRAG/build_ci/CMakeFiles/nanorag_info.dir
-C:/Users/galax/Downloads/Projects/nanoRAG/build_ci/CMakeFiles/edit_cache.dir
-C:/Users/galax/Downloads/Projects/nanoRAG/build_ci/CMakeFiles/rebuild_cache.dir

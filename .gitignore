@@ -1,4 +1,4 @@
-build/
+build*/
 data/*.fvecs
 data/*.ivecs
 data/*.bin
