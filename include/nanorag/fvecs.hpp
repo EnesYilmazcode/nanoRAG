@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,12 +28,16 @@ inline std::FILE* open_or_throw(const std::string& path, const char* mode) {
     return f;
 }
 
-inline int64_t file_size(std::FILE* f) {
-    if (std::fseek(f, 0, SEEK_END) != 0) throw std::runtime_error("fseek failed");
-    const long end = std::ftell(f);
-    if (end < 0) throw std::runtime_error("ftell failed");
-    std::rewind(f);
-    return static_cast<int64_t>(end);
+// std::filesystem::file_size rather than fseek/ftell: ftell returns long,
+// which is 32-bit under the LLP64 ABI that MinGW and MSVC use, so it fails
+// on any file at or above 2 GiB. GIST1M's base.fvecs is 3.84 GB and the
+// study guide's own worked example (1M x 768 floats) is 3.07 GB, so that
+// ceiling would have excluded the datasets this engine exists to handle.
+inline int64_t file_size_or_throw(const std::string& path) {
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec) throw std::runtime_error("cannot stat file: " + path + ": " + ec.message());
+    return static_cast<int64_t>(sz);
 }
 
 // Reads the leading int32 dimension and validates that the file is an exact
@@ -52,28 +58,41 @@ inline int32_t read_header_dim(std::FILE* f, int64_t bytes, int32_t elem_size,
     return d;
 }
 
+inline void write_all(std::FILE* f, const void* p, std::size_t elem, std::size_t count,
+                      const std::string& path) {
+    if (std::fwrite(p, elem, count, f) != count)
+        throw std::runtime_error("short write to " + path);
+}
+
+// fclose is where the last buffered chunk actually reaches disk, so it is both
+// the likeliest failure point and the one most often left unchecked. An
+// unchecked close turns a full disk into a silently truncated file that only
+// resurfaces much later as a confusing "not a whole number of records".
+inline void close_or_throw(std::FILE* f, const std::string& path) {
+    if (std::fclose(f) != 0) throw std::runtime_error("failed to flush and close " + path);
+}
+
 }  // namespace detail
 
 // Loads an .fvecs file into a padded, aligned VectorSet.
 inline VectorSet read_fvecs(const std::string& path) {
+    const int64_t bytes = detail::file_size_or_throw(path);
     std::FILE* f = detail::open_or_throw(path, "rb");
     try {
-        const int64_t bytes = detail::file_size(f);
         int64_t n = 0;
         const int32_t d = detail::read_header_dim(f, bytes, sizeof(float), path, &n);
 
         VectorSet vs(n, d);
-        std::vector<float> scratch(static_cast<std::size_t>(d));
         for (int64_t i = 0; i < n; ++i) {
             int32_t rec_d = 0;
             if (std::fread(&rec_d, sizeof(int32_t), 1, f) != 1)
                 throw std::runtime_error("short read on record header: " + path);
-            if (rec_d != d)
-                throw std::runtime_error("ragged dimensions in " + path);
-            if (std::fread(scratch.data(), sizeof(float), static_cast<std::size_t>(d), f) !=
+            if (rec_d != d) throw std::runtime_error("ragged dimensions in " + path);
+            // Straight into the row: the destination is contiguous for exactly
+            // d floats and resize() already zeroed the pad beyond it.
+            if (std::fread(vs.row(i), sizeof(float), static_cast<std::size_t>(d), f) !=
                 static_cast<std::size_t>(d))
                 throw std::runtime_error("short read on record body: " + path);
-            std::memcpy(vs.row(i), scratch.data(), static_cast<std::size_t>(d) * sizeof(float));
         }
         std::fclose(f);
         return vs;
@@ -85,20 +104,25 @@ inline VectorSet read_fvecs(const std::string& path) {
 
 inline void write_fvecs(const std::string& path, const VectorSet& vs) {
     std::FILE* f = detail::open_or_throw(path, "wb");
-    const int32_t d = vs.dim();
-    for (int64_t i = 0; i < vs.size(); ++i) {
-        std::fwrite(&d, sizeof(int32_t), 1, f);
-        std::fwrite(vs.row(i), sizeof(float), static_cast<std::size_t>(d), f);
+    try {
+        const int32_t d = vs.dim();
+        for (int64_t i = 0; i < vs.size(); ++i) {
+            detail::write_all(f, &d, sizeof(int32_t), 1, path);
+            detail::write_all(f, vs.row(i), sizeof(float), static_cast<std::size_t>(d), path);
+        }
+    } catch (...) {
+        std::fclose(f);
+        throw;
     }
-    std::fclose(f);
+    detail::close_or_throw(f, path);
 }
 
 // .ivecs holds one fixed-width int32 row per record. Used for groundtruth
 // top-k id lists, so every row has exactly k entries.
 inline std::vector<std::vector<int32_t>> read_ivecs(const std::string& path) {
+    const int64_t bytes = detail::file_size_or_throw(path);
     std::FILE* f = detail::open_or_throw(path, "rb");
     try {
-        const int64_t bytes = detail::file_size(f);
         int64_t n = 0;
         const int32_t d = detail::read_header_dim(f, bytes, sizeof(int32_t), path, &n);
 
@@ -108,9 +132,10 @@ inline std::vector<std::vector<int32_t>> read_ivecs(const std::string& path) {
             if (std::fread(&rec_d, sizeof(int32_t), 1, f) != 1)
                 throw std::runtime_error("short read on record header: " + path);
             if (rec_d != d) throw std::runtime_error("ragged dimensions in " + path);
-            out[static_cast<std::size_t>(i)].resize(static_cast<std::size_t>(d));
-            if (std::fread(out[static_cast<std::size_t>(i)].data(), sizeof(int32_t),
-                           static_cast<std::size_t>(d), f) != static_cast<std::size_t>(d))
+            auto& row = out[static_cast<std::size_t>(i)];
+            row.resize(static_cast<std::size_t>(d));
+            if (std::fread(row.data(), sizeof(int32_t), static_cast<std::size_t>(d), f) !=
+                static_cast<std::size_t>(d))
                 throw std::runtime_error("short read on record body: " + path);
         }
         std::fclose(f);
@@ -124,12 +149,17 @@ inline std::vector<std::vector<int32_t>> read_ivecs(const std::string& path) {
 inline void write_ivecs(const std::string& path,
                         const std::vector<std::vector<int32_t>>& rows) {
     std::FILE* f = detail::open_or_throw(path, "wb");
-    for (const auto& r : rows) {
-        const int32_t d = static_cast<int32_t>(r.size());
-        std::fwrite(&d, sizeof(int32_t), 1, f);
-        std::fwrite(r.data(), sizeof(int32_t), r.size(), f);
+    try {
+        for (const auto& r : rows) {
+            const int32_t d = static_cast<int32_t>(r.size());
+            detail::write_all(f, &d, sizeof(int32_t), 1, path);
+            detail::write_all(f, r.data(), sizeof(int32_t), r.size(), path);
+        }
+    } catch (...) {
+        std::fclose(f);
+        throw;
     }
-    std::fclose(f);
+    detail::close_or_throw(f, path);
 }
 
 }  // namespace nanorag

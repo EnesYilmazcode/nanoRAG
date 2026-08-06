@@ -82,8 +82,10 @@ public:
     T& operator[](std::size_t i) noexcept { return ptr_[i]; }
     const T& operator[](std::size_t i) const noexcept { return ptr_[i]; }
 
+    // Requires a live allocation: a null pointer is 0 % 64 == 0, which would
+    // otherwise report an empty or moved-from buffer as "aligned".
     bool is_aligned() const noexcept {
-        return reinterpret_cast<std::uintptr_t>(ptr_) % kAlign == 0;
+        return ptr_ != nullptr && reinterpret_cast<std::uintptr_t>(ptr_) % kAlign == 0;
     }
 
 private:

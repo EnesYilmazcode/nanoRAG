@@ -7,6 +7,7 @@
 // genuine, findable neighborhood that a graph walk can either reach or miss.
 
 #include <cstdio>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
@@ -45,6 +46,13 @@ int main(int argc, char** argv) {
         const bool normalize = args.get_int("normalize", 1) != 0;
 
         if (nclusters <= 0) throw std::runtime_error("--clusters must be positive");
+        if (d <= 0) throw std::runtime_error("--d must be positive");
+        if (n < 0 || nq < 0) throw std::runtime_error("--n and --nq must be non-negative");
+
+        // git cannot track an empty directory, so data/ does not exist in a
+        // fresh clone and the documented first command would fail on it.
+        std::error_code ec;
+        std::filesystem::create_directories(out, ec);
 
         std::mt19937 rng(seed);
 

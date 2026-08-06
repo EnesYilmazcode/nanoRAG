@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <map>
@@ -36,16 +37,31 @@ public:
         return it == kv_.end() ? fallback : it->second;
     }
 
+    // A silently-zero numeric argument is worse than a crash: --sigma abc would
+    // collapse every generated vector onto its centroid and make every recall
+    // number downstream meaningless, with exit code 0.
     int64_t get_int(const std::string& k, int64_t fallback) const {
         auto it = kv_.find(k);
         if (it == kv_.end()) return fallback;
-        return std::strtoll(it->second.c_str(), nullptr, 10);
+        const char* s = it->second.c_str();
+        char* end = nullptr;
+        errno = 0;
+        const long long v = std::strtoll(s, &end, 10);
+        if (end == s || *end != '\0' || errno == ERANGE)
+            throw std::runtime_error("--" + k + " is not a valid integer: " + it->second);
+        return static_cast<int64_t>(v);
     }
 
     double get_double(const std::string& k, double fallback) const {
         auto it = kv_.find(k);
         if (it == kv_.end()) return fallback;
-        return std::strtod(it->second.c_str(), nullptr);
+        const char* s = it->second.c_str();
+        char* end = nullptr;
+        errno = 0;
+        const double v = std::strtod(s, &end);
+        if (end == s || *end != '\0' || errno == ERANGE)
+            throw std::runtime_error("--" + k + " is not a valid number: " + it->second);
+        return v;
     }
 
     std::string require(const std::string& k) const {

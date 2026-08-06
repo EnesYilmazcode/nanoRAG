@@ -18,7 +18,13 @@ option(NANORAG_NATIVE "Build for the host CPU (-march=native)" ON)
 add_library(nanorag_flags INTERFACE)
 
 if(MSVC)
-  target_compile_options(nanorag_flags INTERFACE /O2 /arch:AVX2 /W4 /permissive-)
+  target_compile_options(nanorag_flags INTERFACE /O2 /W4 /permissive-)
+  if(NANORAG_NATIVE)
+    # Unconditional /arch:AVX2 would bake AVX2 into every object and reintroduce
+    # exactly the illegal-instruction-on-another-CPU failure this option exists
+    # to prevent.
+    target_compile_options(nanorag_flags INTERFACE /arch:AVX2)
+  endif()
 else()
   target_compile_options(nanorag_flags INTERFACE -O3 -funroll-loops -Wall -Wextra)
   if(NANORAG_NATIVE)
@@ -34,6 +40,18 @@ else()
   endif()
 endif()
 
+# MinGW binaries otherwise resolve libstdc++-6.dll and libgcc_s_seh-1.dll at
+# load time from whatever is first on PATH. On a box with more than one MinGW
+# install that is routinely the wrong one, and the process dies before main()
+# with exit 127 and no diagnostic. Linking the runtimes statically makes the
+# tools self-contained, which also keeps benchmark numbers from depending on
+# which C++ runtime happened to get picked up.
+if(MINGW)
+  # -static rather than just -static-libgcc/-static-libstdc++, because
+  # libwinpthread-1.dll is pulled in too and has the same problem.
+  target_link_options(nanorag_flags INTERFACE -static)
+endif()
+
 add_library(nanorag_core INTERFACE)
 target_include_directories(nanorag_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nanorag_core INTERFACE nanorag_flags)
@@ -43,3 +61,8 @@ target_link_libraries(nanorag_gen PRIVATE nanorag_core)
 
 add_executable(nanorag_info src/info.cpp)
 target_link_libraries(nanorag_info PRIVATE nanorag_core)
+
+enable_testing()
+add_executable(test_layout tests/test_layout.cpp)
+target_link_libraries(test_layout PRIVATE nanorag_core)
+add_test(NAME layout COMMAND test_layout)
