@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -113,6 +114,74 @@ void test_recall() {
           "a short result is penalized, denominator stays k");
 }
 
+// Duplicate results are the most common ANN bug there is: a broken visited-set
+// in a graph walk, or an inverted-file bucket scanned twice. A position-counting
+// recall hands exactly that index a perfect score.
+void test_recall_rejects_duplicates() {
+    std::printf("recall@k counts distinct ids, not positions\n");
+    std::vector<int32_t> truth = {1, 2, 3, 4, 5};
+    check(nanorag::recall_at_k({1, 1, 1, 1, 1}, truth, 5) == 0.2,
+          "the same correct id five times -> 0.2, not 1.0");
+    check(nanorag::recall_at_k({1, 2, 2, 2, 2}, truth, 5) == 0.4,
+          "two distinct correct ids -> 0.4");
+    check(nanorag::recall_at_k({9, 9, 9, 9, 9}, truth, 5) == 0.0,
+          "repeated wrong id -> 0.0");
+}
+
+// recall must be bounded by 1.0 even when a caller passes more than k entries,
+// and must not read past k on either side.
+void test_recall_bounds() {
+    std::printf("recall@k truncates both inputs to k\n");
+    std::vector<int32_t> truth = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    check(nanorag::recall_at_k({1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, truth, 5) == 1.0,
+          "10 approx entries scored at k=5 caps at 1.0, never exceeds it");
+    check(nanorag::recall_at_k({6, 7, 8, 9, 10}, truth, 5) == 0.0,
+          "truth is truncated to its first k, so ids 6-10 do not count");
+    check(nanorag::recall_at_k({1, 2, 3}, truth, 0) == 0.0, "k=0 -> 0.0");
+    check(nanorag::recall_at_k({1, 2, 3}, truth, -1) == 0.0, "negative k -> 0.0");
+    check(nanorag::recall_at_k({}, truth, 5) == 0.0, "empty approx -> 0.0");
+}
+
+// The only code path that produces the user-visible distance number, and the
+// self-query gate cannot cover it because a self-distance of 0 passes either way.
+void test_score_to_distance() {
+    std::printf("score to reportable distance\n");
+    check(nanorag::score_to_distance(0.75, nanorag::Metric::InnerProduct) == 0.75,
+          "ip: the score is already the similarity");
+    check(nanorag::score_to_distance(-9.0, nanorag::Metric::L2) == 9.0,
+          "l2: the negation is undone, -9 -> 9");
+    check(nanorag::score_to_distance(-0.0, nanorag::Metric::L2) == 0.0,
+          "l2: a self-query's -0.0 reports as 0");
+}
+
+// A NaN score makes the natural comparisons non-transitive, which turns
+// nth_element and sort into undefined behaviour rather than merely wrong.
+void test_nan_ordering() {
+    std::printf("NaN scores are ordered last and keep a strict weak ordering\n");
+    const double nan_v = std::numeric_limits<double>::quiet_NaN();
+    nanorag::Candidate real{0.5, 1};
+    nanorag::Candidate bad{nan_v, 2};
+    check(nanorag::better(real, bad), "a real score beats NaN");
+    check(!nanorag::better(bad, real), "and the reverse is false, so it is antisymmetric");
+
+    nanorag::Candidate bad2{nan_v, 7};
+    check(nanorag::better(bad, bad2) && !nanorag::better(bad2, bad),
+          "two NaNs still order deterministically by id");
+
+    std::vector<nanorag::Candidate> c = {{nan_v, 0}, {0.1, 1}, {nan_v, 2}, {0.9, 3}};
+    nanorag::select_top_k(c, 3);
+    check(c.size() == 3 && c[0].id == 3 && c[1].id == 1,
+          "selection puts the real scores first and does not crash on NaN");
+}
+
+void test_large_k_no_truncation() {
+    std::printf("select_top_k with a k beyond int32 range\n");
+    std::vector<nanorag::Candidate> c = {{1.0, 0}, {2.0, 1}, {3.0, 2}};
+    nanorag::select_top_k(c, int64_t(1) << 33);  // would truncate to a negative int32
+    check(c.size() == 3 && c[0].id == 2,
+          "a huge k returns everything rather than silently returning none");
+}
+
 void test_metric_parsing() {
     std::printf("metric parsing\n");
     check(nanorag::parse_metric("ip") == nanorag::Metric::InnerProduct, "ip");
@@ -130,6 +199,11 @@ int main() {
     test_selection_ordering();
     test_selection_determinism();
     test_recall();
+    test_recall_rejects_duplicates();
+    test_recall_bounds();
+    test_score_to_distance();
+    test_nan_ordering();
+    test_large_k_no_truncation();
     test_metric_parsing();
 
     std::printf("\n%s (%d failing check%s)\n", g_failures == 0 ? "ALL PASS" : "FAILURES",
